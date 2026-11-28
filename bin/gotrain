@@ -258,6 +258,16 @@ def load_config() -> dict:
     # served from -- which fails only for people self-hosting, the one group
     # that needs this to work.
     cfg["origin"] = origin_of(cfg.get("appUrl"))
+    # An `origin` written into config.json by hand used to be dropped without
+    # a word, and a self-hoster who set it would only find out when pairing
+    # was refused. Say so once, like a rejected value -- but only when it
+    # disagrees, so a file that happens to hold the derived value stays quiet.
+    hand = (stored or {}).get("origin")
+    if hand is not None and (not isinstance(hand, str) or
+                             hand.strip().rstrip("/").lower() != cfg["origin"].lower()):
+        print(f"{APP}: ignoring origin in {CONFIG_PATH}: {hand!r} is not a "
+              f"setting, it follows appUrl -- using {cfg['origin']!r}",
+              file=sys.stderr)
     return cfg
 
 

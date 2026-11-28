@@ -1003,6 +1003,78 @@ def test_origin_follows_app_url():
               load_config_in(s)["origin"], "http://192.168.1.50:8080")
 
 
+def test_a_hand_written_origin_is_reported_not_silently_dropped():
+    print("\nhand-written origin in config.json (B-48)")
+    # `origin` always follows appUrl. One written into config.json by hand
+    # used to be ignored without a word, so a self-hoster who set it found
+    # out only when pairing was refused.
+    with Sandbox() as s:
+        s.run("import", fixture("baseline.json"))
+        cfg = s.config_file
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+
+        cfg.write_text(json.dumps({"origin": "https://example.org"}))
+        r = s.run("status", "--json")
+        check("status still succeeds", r.returncode, 0)
+        check_that("with its usual JSON on stdout",
+                   r.returncode == 0 and "staleDays" in json.loads(r.stdout), r.stdout)
+        check("one warning on stderr naming origin",
+              r.stderr.count("ignoring origin"), 1)
+        check_that("  saying what it follows",
+                   "appUrl" in r.stderr and "https://niclick.org" in r.stderr, r.stderr)
+        check("the derived origin is still used",
+              load_config_in(s)["origin"], "https://niclick.org")
+
+        # Not a string at all is reported the same way, not a traceback.
+        cfg.write_text(json.dumps({"origin": 42}))
+        r = s.run("status", "--json")
+        check("a non-string origin: status succeeds", r.returncode, 0)
+        check("  and is reported", r.stderr.count("ignoring origin"), 1)
+
+        # Silent when there is nothing to report.
+        cfg.write_text(json.dumps({"staleDays": 5}))
+        check("no origin key: nothing on stderr",
+              s.run("status", "--json").stderr.strip(), "")
+        cfg.write_text(json.dumps({"origin": "https://niclick.org"}))
+        check("the derived origin: nothing on stderr",
+              s.run("status", "--json").stderr.strip(), "")
+        cfg.write_text(json.dumps({"appUrl": "https://gym.example.com/app",
+                                   "origin": "https://gym.example.com/"}))
+        check("a matching origin for a custom appUrl: nothing on stderr",
+              s.run("status", "--json").stderr.strip(), "")
+        cfg.write_text(json.dumps({"appUrl": "https://gym.example.com/app",
+                                   "origin": "https://niclick.org"}))
+        r = s.run("status", "--json")
+        check("a stale origin left behind after moving appUrl is reported",
+              r.stderr.count("ignoring origin"), 1)
+        check("  and the receiver follows appUrl",
+              load_config_in(s)["origin"], "https://gym.example.com")
+
+        # config set still refuses it, as before.
+        r = s.run("config", "set", "origin", "https://example.org")
+        check("config set origin is refused", r.returncode, 1)
+
+
+def test_readme_config_keys_match_the_cli():
+    print("\nREADME config keys (B-48)")
+    text = (PLUGIN / "README.md").read_text()
+    line = text[text.index("Config keys"):]
+    para = line[:line.index("\n\n")]
+    cut = para.find("Editable only by hand")
+    check_that("the hand-edit keys are a separate, labelled sentence", cut >= 0, para)
+    sets = para[:cut] if cut >= 0 else para
+    code = CLI.read_text()
+    block = code[code.index("EDITABLE = {"):]
+    block = block[:block.index("\n}\n")]
+    import re
+    editable = set(re.findall(r'^    "(\w+)":', block, re.M))
+    listed = set(re.findall(r"`(\w+)`", sets)) - {"gotrain", "config"}
+    check("the settable keys listed are exactly EDITABLE", sorted(listed), sorted(editable))
+    check_that("origin is not offered as a setting", "`origin`" not in sets, sets)
+    for key in ("watchDirs", "watchGlobs", "maxUrlPayload"):
+        check_that(f"hand-edit key {key} is documented", f"`{key}`" in para, para)
+
+
 def test_skipped_exercises_are_not_sessions():
     print("\nskipped exercises in progress, records and PRs")
     import json as _json
@@ -1855,7 +1927,10 @@ def main():
                  test_today, test_an_empty_workout_is_not_a_session, test_export_csv,
                  test_workout_duration,
                  test_export_states_its_schema, test_empty_library_does_not_wipe,
-                 test_origin_follows_app_url, test_a_malformed_export_is_refused_cleanly,
+                 test_origin_follows_app_url,
+                 test_a_hand_written_origin_is_reported_not_silently_dropped,
+                 test_readme_config_keys_match_the_cli,
+                 test_a_malformed_export_is_refused_cleanly,
                  test_a_bad_file_does_not_lose_the_others,
                  test_skipped_exercises_are_not_sessions,
                  test_partly_done_sets_count_in_stats_and_panel,
