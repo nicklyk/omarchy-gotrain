@@ -246,8 +246,13 @@ recorded — which is also
 why `gotrain export` is useful: it writes a merged state you can load back
 into either.
 
-Config keys: `watchDirs`, `watchGlobs`, `port`, `maxUrlPayload`, `pairTimeout`,
-`staleDays`, `origin`, `appUrl`.
+Config keys that `gotrain config set` accepts (and the panel's Settings tab
+edits): `staleDays`, `port`, `pairTimeout`, `watchDir`, `appUrl`.
+Editable only by hand in `config.json`: `watchDirs` (the list form of
+`watchDir`, for more than one drop folder), `watchGlobs` and `maxUrlPayload`.
+The pairing receiver's allowed origin is not a setting: it is always derived
+from `appUrl`, and an `origin` written into `config.json` is ignored with a
+warning.
 
 ## Requirements
 
