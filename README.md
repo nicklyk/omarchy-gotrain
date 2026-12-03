@@ -5,7 +5,7 @@ backend-less PWA that keeps everything in one browser `localStorage` key — ont
 an Omarchy desktop, and keeps it there.
 
 A bar pill shows the weight-lifting icon, turning urgent once you are overdue.
-Clicking it opens recent sessions, this week's count and an eight-week muscle
+Clicking it opens recent sessions with how long each took, this week's count and an eight-week muscle
 balance, a Progress tab showing how the load on each exercise has moved, and a
 Settings tab. Right-click the pill to import the newest export from your
 drop folder, middle-click to refresh it. A `gotrain` CLI does the same from a

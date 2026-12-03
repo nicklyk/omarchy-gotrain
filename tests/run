@@ -1832,6 +1832,74 @@ def test_one_exercise_under_two_spellings_is_one_exercise():
               [(len(rows), rows[0]["series"])], [(1, [30.0, 32.5])])
 
 
+def qml_function(source, name):
+    """The text of `function name(...) { ... }` in a QML file, by brace count,
+    or "" when there is none -- a failed check, not a traceback."""
+    start = source.find(f"  function {name}(")
+    if start < 0:
+        return ""
+    depth, i = 0, source.index("{", start)
+    while True:
+        depth += {"{": 1, "}": -1}.get(source[i], 0)
+        i += 1
+        if depth == 0:
+            return source[start:i]
+
+
+def test_panel_rows_show_the_length():
+    print("\nthe panel's recent rows say how long each workout took (B-57)")
+    source = (PLUGIN / "Panel.qml").read_text()
+    check_that("the row's day text goes through recentWhen",
+               "text: root.recentWhen(modelData)" in source)
+    when = qml_function(source, "recentWhen")
+    check_that("recentWhen reads modelData.minutes and only uses a number",
+               'typeof w.minutes === "number"' in when, when)
+    check_that("a long plan name stops short of the longer day text",
+               "dayText.x" in source)
+    if not when or not qml_function(source, "fmtMinutes"):
+        check_that("Panel.qml defines fmtMinutes and recentWhen", False)
+        return
+
+    # Run the panel's own functions and compare them with the CLI's.
+    node = shutil.which("node")
+    if not node:
+        print("  skip running fmtMinutes/recentWhen (node not installed)")
+        return
+    samples = [0, 1, 9, 50, 59, 60, 65, 70, 119, 125, 600, 1439]
+    probe = ("import importlib.util, json, sys\n"
+             "from importlib.machinery import SourceFileLoader\n"
+             f"loader = SourceFileLoader('gotrain_cli', {str(CLI)!r})\n"
+             "mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('gotrain_cli', loader))\n"
+             "loader.exec_module(mod)\n"
+             f"print(json.dumps([mod.fmt_minutes(m) for m in {samples!r}]))\n")
+    with Sandbox() as s:
+        want = json.loads(subprocess.run([sys.executable, "-c", probe], env=s.env,
+                                         capture_output=True, text=True, check=True).stdout)
+    js = ("var root = { relativeDay: function (ts) { return 'yesterday' } };\n"
+          "function relativeDay(ts) { return root.relativeDay(ts) }\n"
+          + qml_function(source, "fmtMinutes") + "\n" + when + "\n"
+          f"var ms = {json.dumps(samples)};\n"
+          "console.log(JSON.stringify({\n"
+          "  fmt: ms.map(fmtMinutes),\n"
+          "  with50: recentWhen({ ts: 'x', minutes: 50 }),\n"
+          "  zero: recentWhen({ ts: 'x', minutes: 0 }),\n"
+          "  nul: recentWhen({ ts: 'x', minutes: null }),\n"
+          "  missing: recentWhen({ ts: 'x' }),\n"
+          "}))\n")
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True)
+    check("the panel's QML functions run", r.returncode, 0)
+    if r.returncode != 0:
+        print(r.stderr)
+        return
+    got = json.loads(r.stdout)
+    check("the panel formats a length exactly as gotrain list does", got["fmt"], want)
+    check("a row with a length", got["with50"], "yesterday · 50 min")
+    check("a real 0-minute workout is still shown", got["zero"], "yesterday · 0 min")
+    check("a row without a length reads as before", got["nul"], "yesterday")
+    check("an older CLI's panel JSON without the key reads as before",
+          got["missing"], "yesterday")
+
+
 def name_key_like(name):
     """The CLI's name_key, for picking rows out of its JSON in a test."""
     import unicodedata
@@ -1853,7 +1921,7 @@ def main():
                  test_a_bad_config_value_does_not_blank_the_bar,
                  test_a_broken_config_file_is_not_wiped_and_does_not_blank_the_bar,
                  test_today, test_an_empty_workout_is_not_a_session, test_export_csv,
-                 test_workout_duration,
+                 test_workout_duration, test_panel_rows_show_the_length,
                  test_export_states_its_schema, test_empty_library_does_not_wipe,
                  test_origin_follows_app_url, test_a_malformed_export_is_refused_cleanly,
                  test_a_bad_file_does_not_lose_the_others,
