@@ -270,6 +270,22 @@ Panel {
     return Qt.formatDateTime(d, "d MMM")
   }
 
+  // The CLI's fmt_minutes (and the phone's fmtMinutes), so a row here reads
+  // the same as `gotrain list`: "50 min", "1 h 05 min".
+  function fmtMinutes(m) {
+    if (m < 60) return m + " min"
+    var r = m % 60
+    return Math.floor(m / 60) + " h " + (r < 10 ? "0" : "") + r + " min"
+  }
+
+  // "yesterday · 50 min". `minutes` is null for an entry from before GoTrain
+  // v42 recorded a start, and for a span the CLI judged a wrong clock; those
+  // rows read exactly as they did before, never "0 min".
+  function recentWhen(w) {
+    var when = relativeDay(w.ts)
+    return typeof w.minutes === "number" ? when + " · " + fmtMinutes(w.minutes) : when
+  }
+
   readonly property string headline: {
     if (loadError !== "") return "!"
     if (!hasData) return "—"
@@ -472,7 +488,9 @@ Panel {
                 Text {
                   anchors.left: parent.left
                   anchors.verticalCenter: parent.verticalCenter
-                  width: parent.width * 0.42
+                  // Stop short of the day text, which grew by the length: a
+                  // long plan name elides rather than running underneath it.
+                  width: Math.min(parent.width * 0.42, dayText.x - Style.space(10))
                   elide: Text.ElideRight
                   text: modelData.plan || "?"
                   color: root.foreground
@@ -481,10 +499,11 @@ Panel {
                 }
 
                 Text {
+                  id: dayText
                   anchors.right: countText.left
                   anchors.rightMargin: Style.space(10)
                   anchors.verticalCenter: parent.verticalCenter
-                  text: root.relativeDay(modelData.ts)
+                  text: root.recentWhen(modelData)
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
