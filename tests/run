@@ -1832,6 +1832,103 @@ def test_one_exercise_under_two_spellings_is_one_exercise():
               [(len(rows), rows[0]["series"])], [(1, [30.0, 32.5])])
 
 
+def test_timed_exercises_progress_by_the_second():
+    print("\nprogress, records and PRs: a timed exercise to the second (B-67)")
+
+    def export(s, fname, entries):
+        d = json.loads(Path(fixture("baseline.json")).read_text())
+        d["history"] = [{"id": wid, "ts": ts, "plan": "Core", "planId": "p1",
+                         "totalExercises": 1, "doneExercises": 1, "totalSets": 3,
+                         "exercises": [plank]}
+                        for wid, ts, plank in entries]
+        path = s.dir / fname
+        path.write_text(json.dumps(d, ensure_ascii=False))
+        return str(path)
+
+    def plank(secs=None, text=None):
+        ex = {"id": "c1", "name": "Plank", "muscle": "core", "type": "time",
+              "sets": 3, "reps": "", "setsCompleted": 3, "done": True}
+        if secs is not None:
+            ex["durationSecs"] = secs
+        if text is not None:
+            ex["durationMin"] = text
+        return ex
+
+    # durationMin as the phone writes it: String(Math.round(secs/6)/10).
+    w45 = ("t1", "2026-09-01T18:00:00.000Z", plank(45, "0.8"))
+    w50 = ("t2", "2026-09-08T18:00:00.000Z", plank(50, "0.8"))
+    w55 = ("t3", "2026-09-15T18:00:00.000Z", plank(55, "0.9"))
+
+    with Sandbox() as s:
+        s.run("import", export(s, "all.json", [w45, w50, w55]))
+        text = s.out("progress", "Plank").splitlines()
+        steps = [line.split() for line in text if line.strip().startswith("2026-09-")]
+        check("progress NAME lists each hold to the second, stepping +0:05",
+              steps, [["2026-09-01", "0:45"], ["2026-09-08", "0:50", "+0:05"],
+                      ["2026-09-15", "0:55", "+0:05"]])
+        check("progress NAME's summary line is in m:ss",
+              text[-1].strip(), "best 0:55 · now 0:55 · 3 sessions")
+        table = s.out("progress")
+        check_that("the progress table shows now, best and change in m:ss",
+              ["Plank", "0:55", "0:55", "+0:10"] == table.splitlines()[1].split()[:4],
+              table)
+        check("records shows the best hold as 0:55",
+              [line.split()[:2] for line in s.out("records").splitlines()
+               if "Plank" in line], [["Plank", "0:55"]])
+        row = s.json("progress", "--json")[0]
+        check("progress --json keeps unit min, with values in minutes",
+              (row["unit"], [round(v * 60) for v in row["series"]]), ("min", [45, 50, 55]))
+
+    with Sandbox() as s:
+        # Read through the 0.8-minute text, 50 s would tie 45 s: no PR.
+        s.run("import", export(s, "a.json", [w45]))
+        out = s.out("import", export(s, "b.json", [w45, w50]))
+        check("a hold five seconds longer is announced as a PR",
+              "PR  Plank: 0:45 -> 0:50" in out, True)
+
+    with Sandbox() as s:
+        # An entry from before durationSecs existed still reads its text.
+        s.run("import", export(s, "old.json", [("o1", "2026-09-01T18:00:00.000Z",
+                                                plank(text="8"))]))
+        check("an entry with only durationMin reads as minutes",
+              [line.split()[:2] for line in s.out("records").splitlines()],
+              [["Plank", "8:00"]])
+        # A durationSecs of true is not one second.
+        s.run("import", export(s, "odd.json", [("o2", "2026-09-08T18:00:00.000Z",
+                                                dict(plank(text="9"), durationSecs=True))]))
+        check("durationSecs true falls back to the text",
+              [round(v * 60) for v in s.json("progress", "--json")[0]["series"]], [480, 540])
+
+    with Sandbox() as s:
+        # Not something the phone writes (JSON.stringify has no Infinity), but
+        # an archive only grows: one such row must not break the CLI for good.
+        good = export(s, "good.json", [w45])
+        bad = Path(export(s, "inf.json", [
+            w45, ("i1", "2026-09-08T18:00:00.000Z", plank(1, "inf")),
+            ("i2", "2026-09-15T18:00:00.000Z", plank(None, "1e999"))]))
+        bad.write_text(bad.read_text().replace('"durationSecs": 1,', '"durationSecs": Infinity,'))
+        assert "Infinity" in bad.read_text(), "the fixture lost its Infinity"
+        s.run("import", good)
+        r = s.run("import", str(bad))
+        check("an infinite hold imports without a traceback",
+              (r.returncode, "Traceback" in r.stderr), (0, False))
+        r = s.run("progress", "Plank")
+        check("an infinite hold is no load: progress still reads 0:45",
+              (r.returncode, "Traceback" in r.stderr, "0:45" in r.stdout), (0, False, True))
+        r = s.run("records")
+        check("an infinite hold is no load: records still reads 0:45",
+              (r.returncode, [l.split()[:2] for l in r.stdout.splitlines() if "Plank" in l]),
+              (0, [["Plank", "0:45"]]))
+
+    with Sandbox() as s:
+        s.run("import", fixture("baseline.json"))
+        line = [l.split() for l in s.out("records").splitlines() if "Rowing" in l]
+        check("the baseline's 8-minute row reads 8:00", line[0][:3],
+              ["Rowing", "Machine", "8:00"])
+        check("a kg exercise still prints in kg",
+              "60kg" in s.out("records") and "+10kg" in s.out("progress"), True)
+
+
 def name_key_like(name):
     """The CLI's name_key, for picking rows out of its JSON in a test."""
     import unicodedata
@@ -1861,6 +1958,7 @@ def main():
                  test_partly_done_sets_count_in_stats_and_panel,
                  test_progress_finds_a_name_however_it_is_typed,
                  test_one_exercise_under_two_spellings_is_one_exercise,
+                 test_timed_exercises_progress_by_the_second,
                  test_a_reader_that_stops_early_gets_no_traceback,
                  test_number_must_be_positive,
                  test_packaging, test_qml_parses):

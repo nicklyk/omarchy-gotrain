@@ -826,6 +826,33 @@ def exercise_label(name) -> str:
     return str(name or "").strip() or "?"
 
 
+def timed_minutes(row):
+    """A timed exercise's length in minutes, for comparing one session to the next.
+
+    The `duration_min` column holds the phone's export text `durationMin`,
+    which is Math.round(durationSecs/6)/10 -- minutes to one decimal, so 45 s
+    and 50 s both read "0.8" and a hold progressed by five seconds looks flat
+    (B-67). The exact `durationSecs` is kept in the row's json, as
+    export_csv already reads it; the text column is the fallback for an entry
+    from before durationSecs existed.
+    """
+    try:
+        ex = json.loads(row["json"] or "{}")
+    except ValueError:
+        ex = {}
+    secs = ex.get("durationSecs") if isinstance(ex, dict) else None
+    # bool is an int in Python; `true` is not a length.
+    if isinstance(secs, (int, float)) and not isinstance(secs, bool):
+        value = secs / 60 if secs > 0 else None
+    else:
+        value = weight(row["duration_min"])
+    # json.loads turns `Infinity` or `1e999` into inf, and float() does the
+    # same to the text "inf". fmt_clock cannot round inf to whole seconds, and
+    # since an import never removes a row, one such entry would leave
+    # `progress` and `records` raising a traceback every time from then on.
+    return value if value is not None and math.isfinite(value) else None
+
+
 def load_series(db, name=None):
     """{exercise: {muscle, unit, points: [(date, value)]}} oldest first.
 
@@ -850,7 +877,7 @@ def load_series(db, name=None):
         if not row_was_done(r):
             continue
         timed = (r["type"] or "") == "time"
-        value = weight(r["duration_min"] if timed else r["kg"])
+        value = timed_minutes(r) if timed else weight(r["kg"])
         if value is None:
             continue
         entry = groups.setdefault(key, {
@@ -927,8 +954,29 @@ def spark(values, width=24):
     return "".join(SPARK[max(0, min(7, int((v - lo) / step)))] for v in tail)
 
 
+def fmt_clock(value, signed=False) -> str:
+    """Minutes as m:ss, the phone's fmtTime: 0.75 -> "0:45", 8 -> "8:00".
+
+    Rounded to the second, so the float noise of 50/60 - 45/60 prints as
+    "+0:05" rather than "+0.0833333".
+    """
+    secs = round(value * 60)
+    sign = "-" if secs < 0 else ("+" if signed and secs > 0 else "")
+    secs = abs(secs)
+    return f"{sign}{secs // 60}:{secs % 60:02d}"
+
+
 def fmt_load(value, unit):
+    if unit == "min":
+        return fmt_clock(value)
     return f"{value:g}{unit}"
+
+
+def fmt_change(delta, unit, with_unit=True):
+    """A signed step between two loads: "+2.5kg", "-5kg", "+0:05"."""
+    if unit == "min":
+        return fmt_clock(delta, signed=True)
+    return f"{'+' if delta > 0 else ''}{delta:g}{unit if with_unit else ''}"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1627,7 +1675,7 @@ def cmd_progress(args, cfg, db):
         for when, value in zip(row["dates"], row["series"]):
             mark = ""
             if previous is not None and value != previous:
-                mark = f"   {'+' if value > previous else ''}{value - previous:g}"
+                mark = f"   {fmt_change(value - previous, row['unit'], with_unit=False)}"
             print(f"  {when}  {fmt_load(value, row['unit']):>8}{mark}")
             previous = value
         print(f"\n  best {fmt_load(row['best'], row['unit'])}"
@@ -1637,7 +1685,7 @@ def cmd_progress(args, cfg, db):
 
     print(f"  {'exercise':<20}{'now':>8}{'best':>8}{'change':>9}   trend")
     for row in rows:
-        change = f"{'+' if row['change'] > 0 else ''}{row['change']:g}{row['unit']}"
+        change = fmt_change(row["change"], row["unit"])
         star = " *" if row["atBest"] and row["change"] > 0 else ""
         print(f"  {row['name']:<20}{fmt_load(row['current'], row['unit']):>8}"
               f"{fmt_load(row['best'], row['unit']):>8}{change:>9}   "
