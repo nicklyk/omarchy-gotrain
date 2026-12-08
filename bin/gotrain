@@ -843,8 +843,14 @@ def timed_minutes(row):
     secs = ex.get("durationSecs") if isinstance(ex, dict) else None
     # bool is an int in Python; `true` is not a length.
     if isinstance(secs, (int, float)) and not isinstance(secs, bool):
-        return secs / 60 if secs > 0 else None
-    return weight(row["duration_min"])
+        value = secs / 60 if secs > 0 else None
+    else:
+        value = weight(row["duration_min"])
+    # json.loads turns `Infinity` or `1e999` into inf, and float() does the
+    # same to the text "inf". fmt_clock cannot round inf to whole seconds, and
+    # since an import never removes a row, one such entry would leave
+    # `progress` and `records` raising a traceback every time from then on.
+    return value if value is not None and math.isfinite(value) else None
 
 
 def load_series(db, name=None):
