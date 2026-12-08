@@ -136,8 +136,10 @@ Direction is shown by an arrow and a signed number, not by colour alone: on
 themes like `white` the accent and urgent colours are both greys, so a
 colour-only cue would say nothing at all there.
 
-Exercises measured in time rather than weight (a treadmill, say) are tracked
-the same way in minutes.
+Exercises measured in time rather than weight (a treadmill, a plank) are
+tracked the same way, to the second, and the CLI prints them as the phone does
+(`0:45 -> 0:50`, `8:00`). The Progress tab still shows them in minutes to one
+decimal.
 
 An exercise you skipped is not a session. GoTrain still writes it into the
 workout, with the plan's load, so it is left out of the progress series,
