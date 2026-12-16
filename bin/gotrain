@@ -1555,6 +1555,32 @@ def cmd_list(args, cfg, db):
     return 0
 
 
+def fmt_secs(secs) -> str:
+    """Seconds as m:ss, the phone's fmtDur: 90 -> "1:30", 480 -> "8:00"."""
+    # floor(x + 0.5), not round(): Math.round rounds halves up, round() to even.
+    s = max(0, math.floor(secs + 0.5))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def timed_length(e) -> str:
+    """A timed exercise's length for `show`, as the phone shows it.
+
+    durationSecs is the exact value the phone stores and shows as m:ss;
+    duration_min is its rounded text form (90 s is "1.5"), and the only one
+    an entry from before durationSecs carries. An entry with neither -- older
+    still, or hand-edited -- has no length to print, and printing the column
+    as it is put Python's "None min" on the screen (B-60). export_csv makes
+    the same choice in the same order.
+    """
+    secs = json.loads(e["json"] or "{}").get("durationSecs")
+    if isinstance(secs, (int, float)) and not isinstance(secs, bool) \
+            and math.isfinite(secs):
+        return fmt_secs(secs)
+    if e["duration_min"]:
+        return f"{e['duration_min']} min"
+    return ""
+
+
 def cmd_show(args, cfg, db):
     w = db.execute("SELECT * FROM workouts WHERE id = ?", (args.id,)).fetchone()
     if not w:
@@ -1570,12 +1596,12 @@ def cmd_show(args, cfg, db):
     ):
         mark = "x" if e["done"] else " "
         if e["type"] == "time":
-            detail = f"{e['duration_min']} min"
+            detail = timed_length(e)
         else:
             detail = f"{e['sets_completed'] or 0}/{e['sets'] or 0} sets x {e['reps'] or 0}"
             if e["kg"]:
                 detail += f" @ {e['kg']} kg"
-        print(f"  [{mark}] {e['name'] or '?':<28} {detail}")
+        print(f"  [{mark}] {e['name'] or '?':<28} {detail}".rstrip())
     return 0
 
 
