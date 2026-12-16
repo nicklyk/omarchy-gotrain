@@ -1838,6 +1838,54 @@ def name_key_like(name):
     return unicodedata.normalize("NFC", str(name or "")).strip().casefold()
 
 
+def test_show_prints_a_timed_length_as_the_phone_does():
+    print("\nshow prints a timed exercise's length as the phone does (B-60)")
+    # It printed the duration_min column as is: "None min" for an entry with
+    # no length, and "1.5 min" for the 90 seconds the phone shows as 1:30.
+
+    def timed(eid, **kw):
+        return {"id": eid, "icon": "🚣", "name": f"Row {eid}", "muscle": "cardio",
+                "type": "time", "sets": 1, "reps": "", "setsCompleted": 1,
+                "done": True, **kw}
+
+    with Sandbox() as s:
+        s.env["TZ"] = "UTC"  # the header line below is compared verbatim
+        s.run("import", fixture("baseline.json"))
+        d = json.loads(Path(fixture("baseline.json")).read_text())
+        extra = dict(d["history"][0], id="t1", ts="2026-08-29T18:00:00",
+                     exercises=[timed("a", durationMin="1.5", durationSecs=90),
+                                timed("b", durationMin="8"),
+                                timed("c"),
+                                timed("d", durationMin="", durationSecs=None),
+                                timed("e", durationMin="2", durationSecs=44.5)])
+        d["history"].insert(0, extra)
+        path = s.dir / "timed.json"
+        path.write_text(json.dumps(d))
+        check("the export with odd lengths imports", s.run("import", str(path)).returncode, 0)
+
+        shown = s.out("show", "t1")
+        rows = {l.split()[2]: l for l in shown.splitlines() if l.startswith("  [")}
+        check_that("show: no Python None anywhere", "None" not in shown, shown)
+        check_that("show: 90 seconds is 1:30, as the phone shows it, not 1.5 min",
+                   rows["a"].endswith(" 1:30") and "1.5" not in rows["a"], rows["a"])
+        check_that("show: only durationMin still prints minutes",
+                   rows["b"].endswith(" 8 min"), rows["b"])
+        check("show: neither prints the name alone", rows["c"], "  [x] Row c")
+        check("show: empty and null count as neither", rows["d"], "  [x] Row d")
+        check_that("show: half a second rounds up, as Math.round does",
+                   rows["e"].endswith(" 0:45"), rows["e"])
+
+        # 1.5.0 printed exactly this, except "8 min" where 8:00 now stands.
+        check("show w3: as before but for the timed row, which reads 8:00",
+              s.out("show", "w3").splitlines(),
+              ["Test Plan -- 2026-08-15 18:00",
+               "3/3 exercises, 7 sets",
+               "",
+               "  [x] Bench Press                  3/3 sets x 10 @ 60 kg",
+               "  [x] Triceps Pushdown             3/3 sets x 10 @ 25 kg",
+               "  [x] Rowing Machine               8:00"])
+
+
 def main():
     if not CLI.is_file():
         sys.exit(f"cannot find the CLI at {CLI}")
@@ -1863,6 +1911,7 @@ def main():
                  test_one_exercise_under_two_spellings_is_one_exercise,
                  test_a_reader_that_stops_early_gets_no_traceback,
                  test_number_must_be_positive,
+                 test_show_prints_a_timed_length_as_the_phone_does,
                  test_packaging, test_qml_parses):
         test()
 
