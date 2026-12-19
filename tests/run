@@ -1832,6 +1832,62 @@ def test_one_exercise_under_two_spellings_is_one_exercise():
               [(len(rows), rows[0]["series"])], [(1, [30.0, 32.5])])
 
 
+DOCTOR_OUT = """
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("gotrain_cli", %r)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("gotrain_cli", loader))
+sys.argv = ["gotrain"]
+loader.exec_module(mod)
+mod.lan_ip = lambda: %r
+sys.exit(mod.main(["doctor"]))
+"""
+
+
+def doctor_in(sandbox, address, ip_reports=None):
+    """Run `doctor` with lan_ip() pinned to `address` and a PATH holding only a
+    stub `ip` that reports `ip_reports` (or no `ip` at all when None), so the
+    result does not depend on this machine's network or tools. Like `doctor`
+    itself it probes the configured port; it starts no server."""
+    bindir = sandbox.dir / "bin"
+    bindir.mkdir(exist_ok=True)
+    stub = bindir / "ip"
+    if ip_reports is None:
+        stub.unlink(missing_ok=True)
+    else:
+        stub.write_text("#!/bin/sh\n"
+                        f"echo '1: lo    inet 127.0.0.1/8 scope host lo'\n"
+                        f"echo '2: eth0    inet {ip_reports} brd + scope global eth0'\n")
+        stub.chmod(0o755)
+    env = dict(sandbox.env, PATH=str(bindir))
+    return subprocess.run([sys.executable, "-c", DOCTOR_OUT % (str(CLI), address)],
+                          env=env, capture_output=True, text=True)
+
+
+def test_doctor_names_the_true_network():
+    print("\ndoctor names the network the address is on (B-61)")
+    with Sandbox() as s:
+        for cidr, net in (("192.0.2.2/16", "192.0.0.0/16"),
+                          ("10.1.2.3/16", "10.1.0.0/16"),
+                          ("192.168.1.130/25", "192.168.1.128/25"),
+                          ("192.168.1.42/24", "192.168.1.0/24")):
+            r = doctor_in(s, cidr.split("/")[0], cidr)
+            check(f"{cidr}: phone must be on {net}",
+                  f"phone must be on {net}" in r.stdout and "Traceback" not in r.stderr,
+                  True)
+        check("the stub's interface is named",
+              "interface         eth0" in doctor_in(s, "10.1.2.3", "10.1.2.3/16").stdout, True)
+
+        r = doctor_in(s, "192.0.2.2", None)
+        check("without `ip`: no traceback", "Traceback" in r.stderr, False)
+        check("without `ip`: interface is ?", "interface         ?" in r.stdout, True)
+        check("without `ip`: the bare address is shown",
+              "address           192.0.2.2   phone must be on ?" in r.stdout, True)
+        check("without `ip`: the rest of the screen still prints",
+              "data" in r.stdout and "watch folder" in r.stdout, True)
+        check("without `ip`: exits 0 or 1, not a crash", r.returncode in (0, 1), True)
+
+
 def name_key_like(name):
     """The CLI's name_key, for picking rows out of its JSON in a test."""
     import unicodedata
@@ -1863,6 +1919,7 @@ def main():
                  test_one_exercise_under_two_spellings_is_one_exercise,
                  test_a_reader_that_stops_early_gets_no_traceback,
                  test_number_must_be_positive,
+                 test_doctor_names_the_true_network,
                  test_packaging, test_qml_parses):
         test()
 
