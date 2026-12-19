@@ -36,6 +36,7 @@ import io
 import gzip
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -1802,8 +1803,7 @@ def cmd_doctor(args, cfg, db):
     iface, cidr = iface_for(ip)
     print("network")
     row("interface", iface or "?")
-    subnet = cidr.rsplit(".", 1)[0] + ".0/" + cidr.split("/")[1] if cidr else "?"
-    row("address", cidr or ip, f"phone must be on {subnet}")
+    row("address", cidr or ip, f"phone must be on {network_of(cidr)}")
     if ip.startswith("127."):
         problems.append("no LAN address -- this machine is not on a network")
     free = port_is_free(port)
@@ -1875,14 +1875,34 @@ def lan_ip() -> str:
 
 
 def iface_for(ip: str):
-    """Interface and prefix carrying `ip`, for the doctor's network summary."""
-    out = subprocess.run(["ip", "-o", "-4", "addr", "show"],
-                         capture_output=True, text=True, check=False).stdout
+    """Interface and prefix carrying `ip`, for the doctor's network summary.
+
+    A missing `ip` (a toolbox or minimal container; Omarchy ships iproute2)
+    is treated like an address no interface claims: doctor still has the rest
+    of its screen to show, and used to die here with a traceback instead.
+    """
+    try:
+        out = subprocess.run(["ip", "-o", "-4", "addr", "show"],
+                             capture_output=True, text=True, check=False).stdout
+    except OSError:
+        return None, None
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 4 and parts[3].split("/")[0] == ip:
             return parts[1], parts[3]
     return None, None
+
+
+def network_of(cidr) -> str:
+    """The network an address/prefix sits on: "192.168.1.130/25" is on
+    192.168.1.128/25. Zeroing the last octet, as this once did, is right only
+    for a /24 and named the wrong network on a /16 or a split /24."""
+    if not cidr:
+        return "?"
+    try:
+        return str(ipaddress.ip_interface(cidr).network)
+    except ValueError:
+        return "?"
 
 
 def port_is_free(port: int) -> bool:
