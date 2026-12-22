@@ -1668,9 +1668,15 @@ def cmd_stats(args, cfg, db):
         print("no workouts yet")
         return 0
     print(f"workouts recorded : {total}")
+    # The span is of sessions, as status and today read them (IS_SESSION): a
+    # Finish tapped with nothing done must not become the "last" date here
+    # while status says the last workout was weeks earlier. The count above
+    # stays every archived entry, as status' "total" does.
     span = db.execute(
-        "SELECT (SELECT ts FROM workouts WHERE ts IS NOT NULL ORDER BY utc_key(ts) LIMIT 1) AS a, "
-        "(SELECT ts FROM workouts WHERE ts IS NOT NULL ORDER BY utc_key(ts) DESC LIMIT 1) AS b"
+        f"SELECT (SELECT ts FROM workouts WHERE ts IS NOT NULL AND {IS_SESSION} "
+        "ORDER BY utc_key(ts) LIMIT 1) AS a, "
+        f"(SELECT ts FROM workouts WHERE ts IS NOT NULL AND {IS_SESSION} "
+        "ORDER BY utc_key(ts) DESC LIMIT 1) AS b"
     ).fetchone()
     if span["a"]:
         # The local calendar date, as list and today print it. The stored text
