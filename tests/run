@@ -1346,6 +1346,53 @@ def test_stats_dates_are_local_like_list():
         check("and prints its raw date", span(s), "2026-10-01 .. 2026-10-01")
 
 
+def test_stats_span_counts_only_sessions():
+    print("\nstats first/last skips workouts with nothing done (B-65)")
+    # Finish on a plan with nothing ticked still writes an entry. status and
+    # today have ignored it since B-38; stats' span took it as the last date,
+    # so the two disagreed about when training last happened.
+    base = json.loads(Path(fixture("baseline.json")).read_text())
+
+    def empty(wid, ts):
+        e = json.loads(json.dumps(base["history"][0]))
+        e.update(id=wid, ts=ts, doneExercises=0, totalSets=0)
+        for x in e["exercises"]:
+            x.update(done=False, setsCompleted=0)
+        return e
+
+    def stats_of(s, history):
+        d = dict(base, history=history)
+        path = s.dir / "x.json"
+        path.write_text(json.dumps(d))
+        s.env["TZ"] = "Europe/Berlin"
+        s.run("import", str(path))
+        r = s.run("stats")
+        lines = [l for l in r.stdout.splitlines() if l.startswith("first / last")]
+        recorded = [l for l in r.stdout.splitlines() if l.startswith("workouts recorded")]
+        return r, (lines[0].split(":", 1)[1].strip() if lines else None), recorded
+
+    with Sandbox() as s:
+        _, plain, _ = stats_of(s, base["history"])
+        check("baseline alone: the span is unchanged", plain, "2026-08-01 .. 2026-08-15")
+
+    with Sandbox() as s:
+        _, span, recorded = stats_of(
+            s, [empty("after", "2026-12-02T18:00:00.000Z")] + base["history"]
+               + [empty("before", "2026-07-01T18:00:00.000Z")])
+        check("an empty workout after the last session is not the last date",
+              span, "2026-08-01 .. 2026-08-15")
+        check("nor one before the first the first date", span.split(" .. ")[0], "2026-08-01")
+        check("workouts recorded still counts every entry",
+              recorded, ["workouts recorded : 5"])
+
+    with Sandbox() as s:
+        r, span, recorded = stats_of(s, [empty("only", "2026-12-02T18:00:00.000Z")])
+        check("only empty workouts: stats exits cleanly",
+              (r.returncode, "Traceback" in r.stderr), (0, False))
+        check("and prints no first/last line", span, None)
+        check("but still counts the entry", recorded, ["workouts recorded : 1"])
+
+
 # ─────────────────────────────────────────────────────────────────────────
 def test_a_malformed_export_is_refused_cleanly():
     print("\nmalformed exports")
@@ -1849,6 +1896,7 @@ def main():
                  test_days_bucket_in_local_time,
                  test_latest_workout_is_picked_by_instant_not_text, test_an_old_cursor_is_sent_as_utc,
                  test_stats_dates_are_local_like_list,
+                 test_stats_span_counts_only_sessions,
                  test_pending_counts_only_new_exports, test_pending_says_what_sync_would_do,
                  test_a_bad_config_value_does_not_blank_the_bar,
                  test_a_broken_config_file_is_not_wiped_and_does_not_blank_the_bar,
