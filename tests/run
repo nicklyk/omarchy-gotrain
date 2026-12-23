@@ -831,6 +831,13 @@ def test_export_csv():
         check("a comma and quotes survive in one cell",
               'Push, "heavy" day' in [r[2] for r in rows], True)
 
+    with Sandbox() as s:
+        s.run("import", fixture("baseline.json"))
+        out = s.dir / "out.csv"
+        r = s.run("export", "--csv", "-o", str(out))
+        check("-o writes the file", out.exists(), True)
+        check("and reports the row count", "9 rows" in r.stdout, True)
+
 
 def test_csv_gives_a_rep_exercise_no_duration():
     print("\nexport --csv leaves duration_min empty for a rep exercise")
@@ -874,13 +881,6 @@ def test_csv_gives_a_rep_exercise_no_duration():
               stored(), before)
         check("the archive still holds the imported duration",
               any(r[2] == "5" for r in before), True)
-
-    with Sandbox() as s:
-        s.run("import", fixture("baseline.json"))
-        out = s.dir / "out.csv"
-        r = s.run("export", "--csv", "-o", str(out))
-        check("-o writes the file", out.exists(), True)
-        check("and reports the row count", "9 rows" in r.stdout, True)
 
 
 def test_export_states_its_schema():
