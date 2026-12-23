@@ -1750,6 +1750,16 @@ def export_csv(db) -> str:
         secs = extra.get("durationSecs")
         duration = (f"{secs / 60:g}" if isinstance(secs, (int, float))
                     else (r["duration_min"] or ""))
+        # The phone's exercise editors save durationSecs (default 300) on
+        # every exercise, whatever its type, and copy it into History. So a
+        # rep exercise arrives carrying a length nobody timed; exported, it
+        # adds a phantom five minutes per lift to any sheet that sums the
+        # column. Empty it for a row of a known non-timed type, as kg is
+        # empty for a timed row. A row with no type at all keeps what it
+        # has: there is nothing to say its length is wrong. The archive is
+        # untouched; only the export reads it this way.
+        if (r["type"] or "") not in ("", "time"):
+            duration = ""
         out.writerow([
             local.strftime("%Y-%m-%d") if local else "",
             local.strftime("%H:%M") if local else "",

@@ -831,6 +831,50 @@ def test_export_csv():
         check("a comma and quotes survive in one cell",
               'Push, "heavy" day' in [r[2] for r in rows], True)
 
+
+def test_csv_gives_a_rep_exercise_no_duration():
+    print("\nexport --csv leaves duration_min empty for a rep exercise")
+    import csv as _csv, io as _io, json as _json, sqlite3 as _sqlite3
+    with Sandbox() as s:
+        # The phone saves durationSecs: 300 (and History a derived
+        # durationMin "5") on every exercise, rep ones included.
+        d = _json.loads(Path(fixture("baseline.json")).read_text())
+        for w in d["history"]:
+            for ex in w["exercises"]:
+                if ex.get("type") == "reps":
+                    ex["durationSecs"] = 300
+                    ex["durationMin"] = "5"
+        path = s.dir / "phone.json"
+        path.write_text(_json.dumps(d))
+        s.run("import", str(path))
+
+        db = s.dir / "data" / "gotrain" / "gotrain.db"
+        def stored():
+            con = _sqlite3.connect(db)
+            try:
+                return con.execute(
+                    "SELECT workout_id, idx, duration_min, json "
+                    "FROM workout_exercises ORDER BY workout_id, idx").fetchall()
+            finally:
+                con.close()
+        before = stored()
+
+        rows = list(_csv.reader(_io.StringIO(s.out("export", "--csv"))))
+        body = rows[1:]
+        reps = [r for r in body if r[5] == "reps"]
+        check("the fixture has rep rows to look at", len(reps), 6)
+        check("every rep row has an empty duration_min",
+              {r[10] for r in reps}, {""})
+        check("the rep rows keep their load",
+              [r[9] for r in reps if r[3] == "Bench Press"], ["50", "55", "60"])
+        rowing = [r for r in body if r[3] == "Rowing Machine"]
+        check("a timed row still reads its length",
+              [r[10] for r in rowing], ["8", "8", "8"])
+        check("the archive itself is not modified by the export",
+              stored(), before)
+        check("the archive still holds the imported duration",
+              any(r[2] == "5" for r in before), True)
+
     with Sandbox() as s:
         s.run("import", fixture("baseline.json"))
         out = s.dir / "out.csv"
@@ -1853,6 +1897,7 @@ def main():
                  test_a_bad_config_value_does_not_blank_the_bar,
                  test_a_broken_config_file_is_not_wiped_and_does_not_blank_the_bar,
                  test_today, test_an_empty_workout_is_not_a_session, test_export_csv,
+                 test_csv_gives_a_rep_exercise_no_duration,
                  test_workout_duration,
                  test_export_states_its_schema, test_empty_library_does_not_wipe,
                  test_origin_follows_app_url, test_a_malformed_export_is_refused_cleanly,
