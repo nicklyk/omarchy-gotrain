@@ -1832,6 +1832,101 @@ def test_one_exercise_under_two_spellings_is_one_exercise():
               [(len(rows), rows[0]["series"])], [(1, [30.0, 32.5])])
 
 
+def qml_function(source, name):
+    """The text of one JS function in a QML file, by brace matching. Enough
+    for the panel's small helpers; not a QML parser."""
+    start = source.index(f"function {name}(")
+    depth, i = 0, source.index("{", start)
+    while True:
+        if source[i] == "{":
+            depth += 1
+        elif source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:i + 1]
+        i += 1
+
+
+RELATIVE_DAY_DRIVER = """
+const RealDate = Date;
+let NOW = null;
+// relativeDay reads the clock with new Date(); pin it so each case is
+// evaluated as if seen at a chosen local time.
+global.Date = class extends RealDate {
+  constructor(...a) { if (a.length === 0) super(NOW); else super(...a); }
+  static now() { return NOW; }
+};
+const Qt = { formatDateTime: (d, f) => "date " + d.getDate() + "/" + (d.getMonth() + 1) };
+%s
+const out = {};
+for (const [label, now, ts] of JSON.parse(process.argv[1])) {
+  NOW = new RealDate(now).getTime();
+  out[label] = relativeDay(ts);
+}
+console.log(JSON.stringify(out));
+"""
+
+
+def test_panel_relative_day_across_dst():
+    """B-76: the panel counted days by flooring a span of local midnights, so
+    for a week after the clocks went forward every span crossing the 23-hour
+    night came out one day short. Evaluated in node with a pinned clock and
+    TZ=Europe/Berlin, because the bug only exists in a zone with DST."""
+    print("\npanel's relative day across a DST change")
+    source = (PLUGIN / "Panel.qml").read_text()
+    body = qml_function(source, "relativeDay")
+    # Static half, which runs without node: the day count must not be floored.
+    check("relativeDay does not floor its day count",
+          "Math.floor" in body, False)
+
+    node = shutil.which("node")
+    if not node:
+        print("  skip relativeDay in Europe/Berlin (node not installed)")
+        return
+    # Local times in Europe/Berlin. The clocks go forward at 02:00 on
+    # Sunday 2027-03-28.
+    monday = "2027-03-29T09:00:00+02:00"
+    cases = [
+        ("sunday-evening", monday, "2027-03-28T18:00:00+02:00"),
+        ("saturday",       monday, "2027-03-27T18:00:00+01:00"),
+        ("thursday",       monday, "2027-03-25T18:00:00+01:00"),
+        ("week-back",      monday, "2027-03-22T18:00:00+01:00"),
+        ("same-day",       monday, "2027-03-29T07:00:00+02:00"),
+        ("ahead",          monday, "2027-03-30T08:00:00+02:00"),
+        # Autumn: the 25-hour night of 2027-10-31.
+        ("autumn-sunday",  "2027-11-01T09:00:00+01:00", "2027-10-31T18:00:00+01:00"),
+        ("autumn-6-days",  "2027-11-01T09:00:00+01:00", "2027-10-26T18:00:00+01:00"),
+        # No change in between: as before.
+        ("dec-yesterday",  "2026-12-18T09:00:00+01:00", "2026-12-17T18:00:00+01:00"),
+        ("dec-3-days",     "2026-12-18T09:00:00+01:00", "2026-12-15T18:00:00+01:00"),
+        ("dec-week-back",  "2026-12-18T09:00:00+01:00", "2026-12-11T18:00:00+01:00"),
+        ("missing",        monday, None),
+    ]
+    env = dict(os.environ, TZ="Europe/Berlin")
+    r = subprocess.run([node, "-e", RELATIVE_DAY_DRIVER % body, json.dumps(cases)],
+                       capture_output=True, text=True, env=env)
+    if r.returncode != 0:
+        check("relativeDay runs in node", r.stderr.strip(), "")
+        return
+    got = json.loads(r.stdout)
+    check("Sunday's workout, seen Monday after the clocks go forward",
+          got["sunday-evening"], "yesterday")
+    check("Saturday's, that Monday", got["saturday"], "2 days ago")
+    check("Thursday's, that Monday", got["thursday"], "4 days ago")
+    check("a workout a week back across the change gets its date",
+          got["week-back"], "date 22/3")
+    check("one earlier the same day is still today", got["same-day"], "today")
+    check("a workout dated after today gets its date, not -1 days ago",
+          got["ahead"], "date 30/3")
+    check("Sunday's, the Monday after the clocks go back",
+          got["autumn-sunday"], "yesterday")
+    check("six days back across the autumn change", got["autumn-6-days"], "6 days ago")
+    check("mid-December yesterday is unchanged", got["dec-yesterday"], "yesterday")
+    check("mid-December three days back is unchanged", got["dec-3-days"], "3 days ago")
+    check("mid-December a week back is a date", got["dec-week-back"], "date 11/12")
+    check("no timestamp is a dash", got["missing"], "\u2014")
+
+
 def name_key_like(name):
     """The CLI's name_key, for picking rows out of its JSON in a test."""
     import unicodedata
@@ -1863,6 +1958,7 @@ def main():
                  test_one_exercise_under_two_spellings_is_one_exercise,
                  test_a_reader_that_stops_early_gets_no_traceback,
                  test_number_must_be_positive,
+                 test_panel_relative_day_across_dst,
                  test_packaging, test_qml_parses):
         test()
 
