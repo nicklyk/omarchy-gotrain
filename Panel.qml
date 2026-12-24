@@ -262,8 +262,15 @@ Panel {
     var d = new Date(iso)
     if (isNaN(d.getTime())) return "—"
     var today = new Date()
-    var days = Math.floor((new Date(today.getFullYear(), today.getMonth(), today.getDate())
+    // Round, not floor: a day across a DST change is 23 or 25 hours long, so
+    // for a week after the clocks go forward every span that crosses it is a
+    // fraction short of whole days, and flooring called Sunday's workout
+    // "today" on Monday. The phone's relDay rounds for the same reason.
+    var days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate())
                            - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000)
+    // A workout dated after today (a phone clock set ahead) gets its date,
+    // not "-1 days ago".
+    if (days < 0) return Qt.formatDateTime(d, "d MMM")
     if (days === 0) return "today"
     if (days === 1) return "yesterday"
     if (days < 7) return days + " days ago"
