@@ -1537,6 +1537,17 @@ def cmd_panel(args, cfg, db):
     return 0
 
 
+def known(value) -> str:
+    """A stored count or date as text, "?" where it was never recorded.
+
+    An export from before the phone wrote totalExercises/doneExercises/
+    totalSets, or a hand-edited file, is still a session (IS_SESSION keeps it
+    on purpose), so those columns can be NULL. f-string formatting would print
+    "None"; a recorded 0 is a real value and stays "0".
+    """
+    return "?" if value is None else str(value)
+
+
 def cmd_list(args, cfg, db):
     rows = db.execute(
         "SELECT * FROM workouts ORDER BY (ts IS NULL), utc_key(ts) DESC, first_seen DESC LIMIT ?",
@@ -1548,7 +1559,7 @@ def cmd_list(args, cfg, db):
     for w in rows:
         dt = to_local(w["ts"])
         when = dt.strftime("%Y-%m-%d %H:%M") if dt else (w["raw_date"] or "?")
-        done = f"{w['done_exercises']}/{w['total_exercises']}"
+        done = f"{known(w['done_exercises'])}/{known(w['total_exercises'])}"
         mins = workout_minutes(w)
         took = f" · {fmt_minutes(mins)}" if mins is not None else ""
         print(f"{when}  {done:>7}  {w['plan'] or '?'}{took}   [{w['id']}]")
@@ -1560,11 +1571,12 @@ def cmd_show(args, cfg, db):
     if not w:
         die(f"no workout with id {args.id}")
     dt = to_local(w["ts"])
-    print(f"{w['plan'] or '?'} -- {dt.strftime('%Y-%m-%d %H:%M') if dt else w['raw_date']}")
+    when = dt.strftime('%Y-%m-%d %H:%M') if dt else (w['raw_date'] or '?')
+    print(f"{w['plan'] or '?'} -- {when}")
     mins = workout_minutes(w)
     took = f", {fmt_minutes(mins)}" if mins is not None else ""
-    print(f"{w['done_exercises']}/{w['total_exercises']} exercises, "
-          f"{w['total_sets']} sets{took}\n")
+    print(f"{known(w['done_exercises'])}/{known(w['total_exercises'])} exercises, "
+          f"{known(w['total_sets'])} sets{took}\n")
     for e in db.execute(
         "SELECT * FROM workout_exercises WHERE workout_id = ? ORDER BY idx", (args.id,)
     ):

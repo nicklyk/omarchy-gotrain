@@ -1832,6 +1832,63 @@ def test_one_exercise_under_two_spellings_is_one_exercise():
               [(len(rows), rows[0]["series"])], [(1, [30.0, 32.5])])
 
 
+def test_unknown_counts_print_as_a_question_mark():
+    print("\nlist and show print an unrecorded count as ?, not None (B-62)")
+    base = json.loads(Path(fixture("baseline.json")).read_text())
+
+    with Sandbox() as s:
+        s.run("import", fixture("baseline.json"))
+        before_list = s.out("list")
+        before_show = {i: s.out("show", i) for i in ("w1", "w2", "w3")}
+
+    d = json.loads(json.dumps(base))
+    legacy = json.loads(json.dumps(base["history"][0]))
+    legacy["id"] = "legacy1"
+    legacy["ts"] = "2026-01-05T10:00:00"
+    for k in ("totalExercises", "doneExercises", "totalSets"):
+        del legacy[k]
+    undated = json.loads(json.dumps(legacy))
+    undated["id"] = "undated1"
+    del undated["ts"]
+    undated.pop("date", None)
+    zero = json.loads(json.dumps(base["history"][0]))
+    zero.update(id="zero1", ts="2026-01-06T10:00:00", doneExercises=0)
+    d["history"] += [legacy, undated, zero]
+
+    with Sandbox() as s:
+        path = s.dir / "legacy.json"
+        path.write_text(json.dumps(d))
+        r = s.run("import", str(path))
+        check("the export with uncounted entries imports", r.returncode, 0)
+        listed = s.out("list")
+        lines = {l.rsplit("[", 1)[-1].rstrip("]"): l for l in listed.splitlines()}
+        check_that("list: no None anywhere", "None" not in listed, listed)
+        check_that("list: an uncounted workout reads ?/?",
+                   "?/?" in lines.get("legacy1", ""), listed)
+        check_that("list: an undated workout's date reads ?",
+                   lines.get("undated1", "").startswith("?  "), listed)
+        check_that("list: a recorded 0 still reads 0/3",
+                   " 0/3 " in lines.get("zero1", ""), listed)
+        check("list: the baseline's rows print exactly as before",
+              [l for l in listed.splitlines() if l.rstrip().endswith(("[w1]", "[w2]", "[w3]"))],
+              before_list.splitlines())
+
+        shown = s.out("show", "legacy1")
+        check_that("show: no None for an uncounted workout", "None" not in shown, shown)
+        check("show: the summary reads ?/? exercises, ? sets",
+              shown.splitlines()[1], "?/? exercises, ? sets")
+        undated_shown = s.out("show", "undated1")
+        check_that("show: no None for an undated workout", "None" not in undated_shown,
+                   undated_shown)
+        check("show: an undated workout's header ends in ?",
+              undated_shown.splitlines()[0], "Test Plan -- ?")
+        check_that("show: a recorded 0 still reads 0/3",
+                   s.out("show", "zero1").splitlines()[1].startswith("0/3 exercises"),
+                   s.out("show", "zero1"))
+        check("show: the baseline's workouts print exactly as before",
+              {i: s.out("show", i) for i in ("w1", "w2", "w3")}, before_show)
+
+
 def name_key_like(name):
     """The CLI's name_key, for picking rows out of its JSON in a test."""
     import unicodedata
@@ -1863,6 +1920,7 @@ def main():
                  test_one_exercise_under_two_spellings_is_one_exercise,
                  test_a_reader_that_stops_early_gets_no_traceback,
                  test_number_must_be_positive,
+                 test_unknown_counts_print_as_a_question_mark,
                  test_packaging, test_qml_parses):
         test()
 
