@@ -103,6 +103,19 @@ Panel {
       + (row.atBest && row.change > 0 ? "\nat personal best" : "")
   }
 
+  // A workout stored without its counts (an old export, or a hand-edited
+  // file) arrives from `gotrain panel` as done/total null. `|| 0` turned that
+  // into "0/0", and 0 >= 0 then drew it in the colour of a finished workout.
+  // `== null` on purpose: it also covers a key that is missing altogether,
+  // while a recorded 0 stays a number ("0/3" is dim, not unknown).
+  function countKnown(row) { return row.done != null && row.total != null }
+  function countLabel(row) {
+    return countKnown(row) ? row.done + "/" + row.total : "?/?"
+  }
+  function countComplete(row) {
+    return countKnown(row) && row.done >= row.total
+  }
+
   readonly property int maxMuscleSets: {
     var m = 0
     for (var i = 0; i < muscles.length; i++) m = Math.max(m, muscles[i].sets)
@@ -494,9 +507,8 @@ Panel {
                   id: countText
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
-                  text: (modelData.done || 0) + "/" + (modelData.total || 0)
-                  color: (modelData.done || 0) >= (modelData.total || 0)
-                    ? root.foreground : root.dim
+                  text: root.countLabel(modelData)
+                  color: root.countComplete(modelData) ? root.foreground : root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                 }

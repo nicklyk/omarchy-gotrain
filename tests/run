@@ -1832,6 +1832,70 @@ def test_one_exercise_under_two_spellings_is_one_exercise():
               [(len(rows), rows[0]["series"])], [(1, [30.0, 32.5])])
 
 
+def qml_function(source, name):
+    """The text of `function name(...) { ... }` in a QML file, by brace count.
+    Enough for the small, brace-balanced helpers this suite evaluates."""
+    start = source.index(f"function {name}(")
+    depth, i = 0, source.index("{", start)
+    while True:
+        depth += {"{": 1, "}": -1}.get(source[i], 0)
+        i += 1
+        if depth == 0:
+            return source[start:i]
+
+
+def test_panel_counts_an_unrecorded_workout_as_unknown():
+    print("\npanel: a workout without recorded counts")
+    with Sandbox() as s:
+        data = json.loads(Path(fixture("baseline.json")).read_text())
+        legacy = json.loads(json.dumps(data["history"][-1]))
+        legacy["id"] = "legacy"
+        legacy["ts"] = "2026-08-20T18:00:00"
+        for key in ("totalExercises", "doneExercises", "totalSets"):
+            del legacy[key]
+        data["history"].append(legacy)
+        path = s.dir / "legacy.json"
+        path.write_text(json.dumps(data))
+        s.run("import", str(path))
+        recent = {r["id"]: r for r in s.json("panel")["recent"]}
+        check("the legacy entry is in the panel's recent rows", "legacy" in recent, True)
+        check("its counts go out as null, not 0",
+              [recent["legacy"].get(k, "missing") for k in ("done", "total", "sets")],
+              [None, None, None])
+        check("a recorded workout keeps its numbers",
+              [recent["w1"][k] for k in ("done", "total")], [3, 3])
+
+    source = (PLUGIN / "Panel.qml").read_text()
+    check("the count row does not default a missing count to 0",
+          "modelData.done || 0" in source or "modelData.total || 0" in source, False)
+    check("the count row's text and colour go through the null-aware helpers",
+          ("root.countLabel(modelData)" in source,
+           "root.countComplete(modelData)" in source), (True, True))
+
+    names = ("countKnown", "countLabel", "countComplete")
+    missing = [n for n in names if f"function {n}(" not in source]
+    check("Panel.qml defines the count helpers", missing, [])
+    node = shutil.which("node")
+    if missing:
+        return
+    if not node:
+        print("  skip evaluating the count helpers (node not installed)")
+        return
+    helpers = "\n".join(qml_function(source, n) for n in names)
+    rows = [{"done": None, "total": None}, {}, {"done": 2, "total": None},
+            {"done": 0, "total": 3}, {"done": 3, "total": 3}, {"done": 0, "total": 0}]
+    script = (helpers
+              + f"\nconsole.log(JSON.stringify({json.dumps(rows)}.map("
+              "r => [countLabel(r), countComplete(r)])))")
+    r = subprocess.run([node, "-e", script], capture_output=True, text=True)
+    check("the helpers evaluate", r.returncode, 0)
+    if r.returncode == 0:
+        check("null, missing and half-known counts read ?/? and dim; recorded ones as numbers",
+              json.loads(r.stdout),
+              [["?/?", False], ["?/?", False], ["?/?", False],
+               ["0/3", False], ["3/3", True], ["0/0", True]])
+
+
 def name_key_like(name):
     """The CLI's name_key, for picking rows out of its JSON in a test."""
     import unicodedata
@@ -1863,6 +1927,7 @@ def main():
                  test_one_exercise_under_two_spellings_is_one_exercise,
                  test_a_reader_that_stops_early_gets_no_traceback,
                  test_number_must_be_positive,
+                 test_panel_counts_an_unrecorded_workout_as_unknown,
                  test_packaging, test_qml_parses):
         test()
 
