@@ -563,6 +563,67 @@ def test_pending_says_what_sync_would_do():
         check_that("in its usual words", "nothing could be imported" in r.stderr, r.stderr)
 
 
+def test_doctor_names_the_folder_that_holds_the_waiting_export():
+    print("\ndoctor says which watch folder holds the waiting export")
+
+    def folder_rows(s):
+        # Only the data section is under test. The rest of doctor reads this
+        # machine's network and firewall, so its exit status is not checked.
+        r = s.run("doctor")
+        check_that("doctor does not crash", "Traceback" not in r.stderr, r.stderr)
+        rows = {}
+        for line in r.stdout.splitlines():
+            if line.strip().startswith("watch folder"):
+                rest = line.split("watch folder", 1)[1].strip()
+                folder, _, note = rest.partition("   ")
+                rows[Path(folder).name] = note.strip()
+        return rows
+
+    with Sandbox() as s:
+        # doctor shells out to `ip` for the interface name. A stub keeps the
+        # test the same on a machine without iproute2 (this sandbox has none,
+        # and doctor would end in FileNotFoundError before reaching its data
+        # section); it reports no interfaces, which doctor shows as "?".
+        stubs = s.dir / "stubs"
+        stubs.mkdir()
+        (stubs / "ip").write_text("#!/bin/sh\nexit 0\n")
+        (stubs / "ip").chmod(0o755)
+        s.env["PATH"] = f"{stubs}{os.pathsep}{s.env.get('PATH', '')}"
+        s.env["HOME"] = str(s.dir / "home")
+
+        empty, full = s.dir / "empty", s.dir / "full"
+        empty.mkdir()
+        full.mkdir()
+        s.config_file.parent.mkdir(parents=True, exist_ok=True)
+        s.config_file.write_text(json.dumps({"watchDirs": [
+            str(empty), str(full), str(s.dir / "gone")]}))
+        shutil.copy(fixture("baseline.json"), full / "gotrain-base.json")
+
+        # It used to print "1 export(s) waiting" on every row, the empty
+        # folder included: the count was for all folders together (B-66).
+        rows = folder_rows(s)
+        check("the empty folder has nothing waiting", rows.get("empty"), "nothing waiting")
+        check("the folder holding the export names it",
+              rows.get("full"), "1 export waiting: gotrain-base.json")
+        check("a folder that does not exist is missing", rows.get("gone"), "missing")
+
+        r = s.run("sync")
+        check("sync imports it", r.returncode, 0)
+        rows = folder_rows(s)
+        check("after sync, nothing waits in the empty folder",
+              rows.get("empty"), "nothing waiting")
+        check("nor in the one it came from", rows.get("full"), "nothing waiting")
+
+        # A new export in the other folder moves the note there, and the
+        # already-imported one no longer counts.
+        shutil.copy(fixture("pr.json"), empty / "gotrain-new.json")
+        rows = folder_rows(s)
+        check("a new export is named on its own folder's row",
+              rows.get("empty"), "1 export waiting: gotrain-new.json")
+        check("and the imported one's folder says nothing waits",
+              rows.get("full"), "nothing waiting")
+
+
 def test_a_bad_config_value_does_not_blank_the_bar():
     print("\nconfig type checking")
     with Sandbox() as s:
@@ -1850,6 +1911,7 @@ def main():
                  test_latest_workout_is_picked_by_instant_not_text, test_an_old_cursor_is_sent_as_utc,
                  test_stats_dates_are_local_like_list,
                  test_pending_counts_only_new_exports, test_pending_says_what_sync_would_do,
+                 test_doctor_names_the_folder_that_holds_the_waiting_export,
                  test_a_bad_config_value_does_not_blank_the_bar,
                  test_a_broken_config_file_is_not_wiped_and_does_not_blank_the_bar,
                  test_today, test_an_empty_workout_is_not_a_session, test_export_csv,
