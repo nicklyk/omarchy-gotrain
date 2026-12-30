@@ -1140,15 +1140,21 @@ def cmd_import(args, cfg, db):
     return 0
 
 
+def exports_in(directory, cfg):
+    """The files in one watch folder that match the watch globs. Shared by
+    find_exports and doctor, so doctor's "which folder holds it" cannot drift
+    from where sync actually found the file."""
+    if not directory.is_dir():
+        return set()
+    return {p for pattern in cfg["watchGlobs"]
+            for p in directory.glob(pattern) if p.is_file()}
+
+
 def find_exports(cfg):
-    hits = []
+    hits = set()
     for d in cfg["watchDirs"]:
-        directory = Path(d).expanduser()
-        if not directory.is_dir():
-            continue
-        for pattern in cfg["watchGlobs"]:
-            hits.extend(p for p in directory.glob(pattern) if p.is_file())
-    return sorted(set(hits), key=lambda p: p.stat().st_mtime, reverse=True)
+        hits |= exports_in(Path(d).expanduser(), cfg)
+    return sorted(hits, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
 def load_export(path):
@@ -1843,11 +1849,21 @@ def cmd_doctor(args, cfg, db):
     print("data")
     total = db.execute("SELECT COUNT(*) AS c FROM workouts").fetchone()["c"]
     row("archive", str(DB_PATH), f"{total} workout(s)")
+    # pending_exports answers for all folders at once -- the one file a plain
+    # sync would import, wherever it is. Printing its count on every row said
+    # "1 export(s) waiting" on each folder, empty ones included (B-66). Ask
+    # once, then name the file on the row of the folder that holds it.
+    pending = pending_exports(db, cfg)
     for d in cfg["watchDirs"]:
         path = Path(d).expanduser()
-        row("watch folder", str(path),
-            "missing" if not path.is_dir()
-            else f"{len(pending_exports(db, cfg))} export(s) waiting")
+        if not path.is_dir():
+            note = "missing"
+        else:
+            here = exports_in(path, cfg)
+            held = [p for p in pending if p in here]
+            note = (f"1 export waiting: {held[0].name}" if held
+                    else "nothing waiting")
+        row("watch folder", str(path), note)
 
     print()
     if problems:
