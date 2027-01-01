@@ -1838,6 +1838,139 @@ def name_key_like(name):
     return unicodedata.normalize("NFC", str(name or "")).strip().casefold()
 
 
+RECEIVE_PROBE = """
+import importlib.util, json, sys, threading
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("gotrain_cli", %r)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("gotrain_cli", loader))
+sys.argv = ["gotrain"]
+loader.exec_module(mod)
+# The handler without its socket: the suite never starts a server, so this
+# drives the same _ingest_payload a POST to `pair` reaches, and records
+# what it would have answered.
+h = mod.Receiver.__new__(mod.Receiver)
+h.result, h.finished, sent = {}, threading.Event(), []
+h._send = lambda status, body, ctype: sent.append([int(status), json.loads(body)])
+h._page = lambda *a, **k: sent.append(list(a[:4]))
+h._ingest_payload(open(%r, "rb").read(), "full", "pair:post", html=False,
+                  already_binary=True)
+print(json.dumps(sent))
+"""
+
+
+def test_a_non_list_where_a_list_belongs_is_refused_cleanly():
+    print("\na number where an export has a list")
+    # B-78: `exercises` or `globalExercises` as a number got past the shape
+    # check and raised TypeError inside the merge, which import, sync and the
+    # panel's Sync button met as a traceback. The phone's importLooksSound()
+    # refuses these; the desktop now agrees with it.
+    import sqlite3
+    base = json.loads(Path(fixture("baseline.json")).read_text())
+
+    def variant(path, change):
+        d = json.loads(json.dumps(base))
+        change(d)
+        path.write_text(json.dumps(d))
+
+    def set_ex(value):
+        return lambda d: d["history"][0].__setitem__("exercises", value)
+
+    def set_ge(value):
+        return lambda d: d.__setitem__("globalExercises", value)
+
+    def archive(s):
+        db = sqlite3.connect(s.dir / "data" / "gotrain" / "gotrain.db")
+        try:
+            return [db.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall()
+                    for t in ("workouts", "workout_exercises", "snapshots",
+                              "plans", "exercises")]
+        finally:
+            db.close()
+
+    bad = (("exercises 5", set_ex(5)), ("exercises true", set_ex(True)),
+           ("exercises a string", set_ex("squat")),
+           ("exercises an object", set_ex({"a": 1})),
+           ("globalExercises 7", set_ge(7)),
+           ("globalExercises an object", set_ge({"a": 1})))
+    for label, change in bad:
+        with Sandbox() as s:
+            s.run("import", fixture("baseline.json"))
+            before = archive(s)
+            f = s.dir / "bad.json"
+            variant(f, change)
+            r = s.run("import", str(f))
+            lines = r.stderr.strip().splitlines()
+            check(f"{label}: exit 1", r.returncode, 1)
+            check_that(f"{label}: one 'gotrain: bad.json: ...' line, no traceback",
+                       len(lines) == 1 and lines[0].startswith("gotrain: bad.json: ")
+                       and "Traceback" not in r.stderr, r.stderr)
+            check(f"{label}: the archive is unchanged", archive(s), before)
+
+    with Sandbox() as s:
+        s.run("import", fixture("baseline.json"))
+        f = s.dir / "bad.json"
+        variant(f, set_ex(5))
+        r = s.run("import", str(f), fixture("pr.json"))
+        check_that("bad file then pr.json: pr.json is still imported",
+                   "pr.json: 1 new of 1 workouts" in r.stdout
+                   and "PR  Bench Press: 60kg -> 65kg" in r.stdout, r.stdout)
+        check_that("and the bad file is named without a traceback",
+                   "bad.json" in r.stderr and "Traceback" not in r.stderr, r.stderr)
+        check("and it exits 1", r.returncode, 1)
+
+    for label, change in (("exercises 5", set_ex(5)), ("globalExercises 7", set_ge(7))):
+        with Sandbox() as s:
+            import time
+            watch = s.dir / "drop"
+            watch.mkdir()
+            s.run("config", "set", "watchDir", str(watch))
+            shutil.copy(fixture("baseline.json"), watch / "gotrain-2026-08-15.json")
+            variant(watch / "gotrain-2026-08-20.json", change)
+            now = time.time()
+            os.utime(watch / "gotrain-2026-08-15.json", (now - 200, now - 200))
+            os.utime(watch / "gotrain-2026-08-20.json", (now - 100, now - 100))
+            r = s.run("sync")
+            check_that(f"sync, {label} as the newest export: skipped, no traceback",
+                       "skipping gotrain-2026-08-20.json" in r.stderr
+                       and "Traceback" not in r.stderr, r.stderr)
+            r = s.run("sync", "--all")
+            check_that(f"sync --all, {label}: skips it and imports the other",
+                       r.returncode == 0
+                       and "skipping gotrain-2026-08-20.json" in r.stderr
+                       and "Traceback" not in r.stderr, (r.returncode, r.stderr))
+            check(f"sync --all, {label}: the good export's workouts are there",
+                  sorted(h["id"] for h in s.json("export")["history"]), ["w1", "w2", "w3"])
+
+    # pair hands the payload to the same ingest; its receiver must answer
+    # 400 with the reason rather than die mid-request and leave the phone
+    # waiting on a dropped connection.
+    for label, change in (("exercises 5", set_ex(5)), ("globalExercises 7", set_ge(7))):
+        with Sandbox() as s:
+            f = s.dir / "bad.json"
+            variant(f, change)
+            r = subprocess.run([sys.executable, "-c", RECEIVE_PROBE % (str(CLI), str(f))],
+                               env=s.env, capture_output=True, text=True)
+            sent = json.loads(r.stdout) if r.returncode == 0 else None
+            check_that(f"pair receiver, {label}: answers 400 with the reason",
+                       sent is not None and len(sent) == 1 and sent[0][0] == 400
+                       and sent[0][1].get("ok") is False
+                       and "not a list" in sent[0][1].get("error", ""),
+                       sent if sent is not None else r.stderr.strip()[-200:])
+
+    fine = (("globalExercises absent", lambda d: d.pop("globalExercises", None)),
+            ("globalExercises []", set_ge([])), ("globalExercises null", set_ge(None)),
+            ("exercises null", set_ex(None)),
+            ("exercises absent", lambda d: d["history"][0].pop("exercises")),
+            ("exercises []", set_ex([])))
+    for label, change in fine:
+        with Sandbox() as s:
+            f = s.dir / "ok.json"
+            variant(f, change)
+            r = s.run("import", str(f))
+            check(f"{label}: still imported", (r.returncode, r.stdout.strip(), r.stderr),
+                  (0, "ok.json: 3 new of 3 workouts", ""))
+
+
 def main():
     if not CLI.is_file():
         sys.exit(f"cannot find the CLI at {CLI}")
@@ -1857,6 +1990,7 @@ def main():
                  test_export_states_its_schema, test_empty_library_does_not_wipe,
                  test_origin_follows_app_url, test_a_malformed_export_is_refused_cleanly,
                  test_a_bad_file_does_not_lose_the_others,
+                 test_a_non_list_where_a_list_belongs_is_refused_cleanly,
                  test_skipped_exercises_are_not_sessions,
                  test_partly_done_sets_count_in_stats_and_panel,
                  test_progress_finds_a_name_however_it_is_typed,
