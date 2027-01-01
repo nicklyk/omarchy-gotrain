@@ -483,6 +483,24 @@ def validate_state(state, kind: str):
             )
     if "history" in state and not isinstance(state["history"], list):
         raise ValueError("'history' is not a list")
+    # Also mirrors importLooksSound(). _ingest walks both with `x or []`,
+    # which covers null or a missing key but not a number or a boolean: that
+    # raised TypeError deep in the merge, which no caller catches, so import,
+    # sync and pair ended in a traceback instead of skipping the file. A string
+    # or an object iterated harmlessly here, but the phone refuses those too,
+    # and the two should agree on what a GoTrain export is. Non-object history
+    # entries stay skipped one by one, as before.
+    for entry in state.get("history") or []:
+        if isinstance(entry, dict) and not (entry.get("exercises") is None
+                                            or isinstance(entry["exercises"], list)):
+            raise ValueError(
+                f"workout {entry.get('id')!r} has 'exercises' that is not a list")
+    # null is allowed here where the phone refuses it: `or []` already reads
+    # it as an empty library, and refusing it would turn away a file this
+    # command used to import, for no gain.
+    if state.get("globalExercises") is not None and not isinstance(
+            state["globalExercises"], list):
+        raise ValueError("'globalExercises' is not a list")
 
 
 def plan_hash(state: dict) -> str:
