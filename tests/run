@@ -252,6 +252,8 @@ loader = SourceFileLoader("gotrain_cli", %r)
 mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("gotrain_cli", loader))
 sys.argv = ["gotrain"]
 loader.exec_module(mod)
+# report_pair notifies now (B-84); keep that off the desktop while testing.
+mod.notify = lambda head, body="": None
 mod.report_pair(%r)
 """
 
@@ -1497,6 +1499,92 @@ def test_progress_finds_a_name_however_it_is_typed():
               ("no load data yet" in r.stderr, r.returncode), (True, 1))
 
 
+PAIR_TRANSFER = """
+import importlib.util, json, sys, threading
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("gotrain_cli", %r)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("gotrain_cli", loader))
+sys.argv = ["gotrain"]
+loader.exec_module(mod)
+sent, notes = [], []
+mod.notify = lambda head, body="": notes.append(body)
+mod.poke_widget = lambda: None
+# The receiver's own ingest, without a socket: the handler is built bare and
+# its reply captured, so no server is started (see the module docstring).
+Bound = type("Bound", (mod.Receiver,), {
+    "token": "t", "cfg": mod.load_config(), "result": {},
+    "finished": threading.Event(), "arrivals": [],
+    "_send": lambda self, status, body, ctype: sent.append(json.loads(body)),
+})
+h = object.__new__(Bound)
+h._ingest_payload(open(%r, "rb").read(), "full", "pair:post", html=False,
+                  already_binary=True)
+print("@@REPLY", json.dumps(sent))
+print("@@NOTES", json.dumps(notes))
+mod.report_pair(Bound.result)
+print("@@NOTES", json.dumps(notes))
+"""
+
+
+def pair_transfer_in(sandbox, path):
+    """Land one export as a QR transfer would, then run what `pair` says after
+    it. Returns (the receiver's JSON reply, what pair printed, notifications)."""
+    r = subprocess.run([sys.executable, "-c", PAIR_TRANSFER % (str(CLI), str(path))],
+                       env=sandbox.env, capture_output=True, text=True)
+    if r.returncode != 0:
+        return None, f"<crashed: {r.stderr.strip()[-200:]}>", None
+    lines = r.stdout.splitlines()
+    reply = json.loads(lines[0].split(" ", 1)[1])
+    before = json.loads(lines[1].split(" ", 1)[1])
+    after = json.loads(lines[-1].split(" ", 1)[1])
+    printed = "\n".join(lines[2:-1])
+    # Anything notified before report_pair ran would be a second notification.
+    return reply, printed, (after if not before else ["<early>"] + after)
+
+
+def test_pair_announces_personal_records():
+    print("\npair announces a personal record as import does (B-84)")
+    PR_LINE = "PR  Bench Press: 60kg -> 65kg"
+    NOTE = "Imported 1 workout · PR: Bench Press 65kg"
+    with Sandbox() as s:
+        s.run("import", fixture("baseline.json"))
+        reply, out, notes = pair_transfer_in(s, fixture("pr.json"))
+        check("the receiver's reply still carries the record",
+              [(p["name"], p["best"]) for p in (reply or [{}])[0].get("prs", [])],
+              [("Bench Press", 65.0)])
+        check_that("pair prints the count", "Received 1 new workout." in out, out)
+        check_that("pair prints the PR line", PR_LINE in out, out)
+        check("pair's notification names the record", notes, [NOTE])
+
+        reply, out, notes = pair_transfer_in(s, fixture("pr.json"))
+        check("a duplicate transfer says it already had the data",
+              out.strip(), "Already had that data -- nothing new.")
+        check("and neither prints nor notifies a PR", notes, [])
+
+    with Sandbox() as s:
+        # The first-import guard holds for pairing too: an empty archive has no
+        # previous best, so nothing is a record.
+        reply, out, notes = pair_transfer_in(s, fixture("pr.json"))
+        check_that("a first transfer prints no PR", "PR" not in out, out)
+        check("and notifies only the count", notes, ["Imported 1 workout"])
+
+    with Sandbox() as s:
+        # Import's own wording is what pair now shares; it must not move.
+        s.run("import", fixture("baseline.json"))
+        out = s.out("import", fixture("pr.json"))
+        check("import still prints the summary and then the PR line",
+              out.splitlines(), ["pr.json: 1 new of 1 workouts", "  " + PR_LINE])
+
+    with Sandbox() as s:
+        s.run("import", fixture("baseline.json"))
+        watch = s.dir / "watch"
+        watch.mkdir()
+        shutil.copy(fixture("pr.json"), watch / "gotrain-pr.json")
+        s.run("config", "set", "watchDir", str(watch))
+        out = s.out("sync")
+        check_that("sync still prints the PR line", PR_LINE in out, out)
+
+
 def test_a_reader_that_stops_early_gets_no_traceback():
     print("\na closed pipe on stdout (`gotrain list | head`)")
 
@@ -1857,6 +1945,7 @@ def main():
                  test_export_states_its_schema, test_empty_library_does_not_wipe,
                  test_origin_follows_app_url, test_a_malformed_export_is_refused_cleanly,
                  test_a_bad_file_does_not_lose_the_others,
+                 test_pair_announces_personal_records,
                  test_skipped_exercises_are_not_sessions,
                  test_partly_done_sets_count_in_stats_and_panel,
                  test_progress_finds_a_name_however_it_is_typed,
