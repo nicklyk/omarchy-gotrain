@@ -1069,9 +1069,28 @@ def report_import(result, label):
 KEPT_LIBRARY = "has no plans -- kept the archived plan library"
 
 
+def announce_new(total_new, prs):
+    """The notification and the `PR` lines once workouts have landed. Shared by
+    import/sync and pair: pair used to keep its own copy, which printed only
+    the count, and since re-sending the same workouts is a no-op, a record set
+    through the QR transfer was never announced anywhere (B-84)."""
+    if not total_new:
+        return
+    body = f"Imported {total_new} workout{'s' if total_new != 1 else ''}"
+    if prs:
+        named = ", ".join(f"{p['name']} {fmt_load(p['best'], p['unit'])}" for p in prs[:2])
+        body += f" · PR: {named}"
+        if len(prs) > 2:
+            body += f" +{len(prs) - 2} more"
+    notify("GoTrain", body)
+    for pr in prs:
+        print(f"  PR  {pr['name']}: {fmt_load(pr['previous'], pr['unit'])}"
+              f" -> {fmt_load(pr['best'], pr['unit'])}")
+
+
 def report_pair(res):
-    """What `pair` prints once a transfer has landed. Separate from cmd_pair so
-    it can be checked without starting the receiver."""
+    """What `pair` prints and notifies once a transfer has landed. Separate
+    from cmd_pair so it can be checked without starting the receiver."""
     if res.get("duplicate"):
         print("Already had that data -- nothing new.")
         return 0
@@ -1079,6 +1098,7 @@ def report_pair(res):
     print(f"Received {n} new workout{'s' if n != 1 else ''}.")
     if res.get("library_kept"):
         print(f"The transfer {KEPT_LIBRARY}.")
+    announce_new(n, res.get("prs", []))
     return n
 
 
@@ -1086,18 +1106,7 @@ def after_import(db, cfg, results):
     total_new = sum(r["new"] for r in results if not r["duplicate"])
     meta_set(db, "last_import", now_iso())
     db.commit()
-    prs = [pr for r in results for pr in r.get("prs", [])]
-    if total_new:
-        body = f"Imported {total_new} workout{'s' if total_new != 1 else ''}"
-        if prs:
-            named = ", ".join(f"{p['name']} {fmt_load(p['best'], p['unit'])}" for p in prs[:2])
-            body += f" · PR: {named}"
-            if len(prs) > 2:
-                body += f" +{len(prs) - 2} more"
-        notify("GoTrain", body)
-        for pr in prs:
-            print(f"  PR  {pr['name']}: {fmt_load(pr['previous'], pr['unit'])}"
-                  f" -> {fmt_load(pr['best'], pr['unit'])}")
+    announce_new(total_new, [pr for r in results for pr in r.get("prs", [])])
     poke_widget()
     return total_new
 
@@ -2256,9 +2265,7 @@ def cmd_pair(args, cfg, db):
         return 130
 
     httpd.shutdown()
-    n = report_pair(handler.result)
-    if n:
-        notify("GoTrain", f"Imported {n} workout{'s' if n != 1 else ''}")
+    report_pair(handler.result)
     poke_widget()
     return 0
 
